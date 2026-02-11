@@ -1,3 +1,4 @@
+import logging
 import math
 from check_tools import check_nmea_checksum
 
@@ -92,10 +93,11 @@ class USRTHMessage:
 
 
 if __name__ == '__main__':
+    logging.basicConfig(level=logging.INFO)
     # msg = "$USRTH, 199.1, 160.9, -7.0, 1.5, 109.8, 340.2, -14.5, -1.3, -8.5, -90.0, 180.0, 16, T, T, 1452, CIMU, A, -2, -2,, *36"
     msg = "$USRTH,,,,,,,,21.6,31.2,103.6,346.4,16,T,T,203,CIMU,A,-2,-2,,*05"
 
     usrth = USRTHMessage(msg)
 
-    print(usrth.to_dict())
-    print("XYZ:", usrth.get_position_vector())
+    logging.info("%s", usrth.to_dict())
+    logging.info("XYZ: %s", usrth.get_position_vector())

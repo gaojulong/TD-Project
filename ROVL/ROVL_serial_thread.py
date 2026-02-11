@@ -1,3 +1,4 @@
+import logging
 import serial
 import threading
 import time
@@ -31,17 +32,17 @@ class ROVLSerialThread(threading.Thread):
             if port:
                 try:
                     self.serial_port = serial.Serial(port, self.baudrate, timeout=1)
-                    print(f"[INFO] Connected to {port}")
+                    logging.info("Connected to %s", port)
                     # 每次成功连接串口后，发送启动工作指令 m0
                     try:
                         self.start_work()
                     except Exception as e:
-                        print(f"[WARN] Failed to send start_work after connect: {e}")
+                        logging.error("Failed to send start_work after connect: %s", e)
                     return
                 except Exception as e:
-                    print(f"[WARN] Connect failed: {e}")
+                    logging.error("Connect failed: %s", e)
             else:
-                print("[INFO] Waiting for serial device...")
+                logging.info("Waiting for serial device...")
             time.sleep(2)
 
     def run(self):
@@ -61,7 +62,7 @@ class ROVLSerialThread(threading.Thread):
                 self.handle_line(line)
 
             except serial.SerialException:
-                print("[ERROR] Serial disconnected")
+                logging.error("Serial disconnected")
                 try:
                     self.serial_port.close()
                 except:
@@ -70,7 +71,7 @@ class ROVLSerialThread(threading.Thread):
                 time.sleep(2)
 
             except Exception as e:
-                print("[ERROR]", e)
+                logging.error("%s", e)
 
     # ----------------------
     # 串口发送相关
@@ -81,16 +82,16 @@ class ROVLSerialThread(threading.Thread):
         会自动补上换行符，按照 UTF-8 编码发送。
         """
         if not self.serial_port or not self.serial_port.is_open:
-            print("[WARN] Cannot send command, serial not connected.")
+            logging.error("Cannot send command, serial not connected.")
             return
 
         data = (cmd.strip() + "\n").encode("utf-8", errors="ignore")
         try:
             self.serial_port.write(data)
             self.serial_port.flush()
-            print(f"[TX] {cmd!r}")
+            logging.info("TX %s", repr(cmd))
         except Exception as e:
-            print(f"[ERROR] Failed to send {cmd!r}: {e}")
+            logging.error("Failed to send %s: %s", repr(cmd), e)
 
     def start_work(self):
         """发送 m0，表示开始工作。"""
@@ -105,7 +106,7 @@ class ROVLSerialThread(threading.Thread):
             msg = USRTHMessage(line)
             if msg.valid:
                 xyz = msg.get_position_vector()
-                print("[USRTH]", msg.data, "XYZ:", xyz)
+                logging.info("[USRTH] %s XYZ: %s", msg.data, xyz)
 
                 # 更新共享变量（加锁保证线程安全）
                 with self._lock:
@@ -114,7 +115,7 @@ class ROVLSerialThread(threading.Thread):
         elif line.startswith("$USTLC"):
             msg = USTLCMessage(line)
             if msg.valid:
-                print("[USTLC]", msg.data)
+                logging.info("[USTLC] %s", msg.data)
 
                 # 更新最新一条 USTLC 消息
                 with self._lock:
@@ -123,8 +124,8 @@ class ROVLSerialThread(threading.Thread):
         elif line.startswith("$USERR"):
             msg = USERRMessage(line)
             if msg.valid:
-                # 根据官方文档，$USERR 可以安全忽略，这里仍然打印出来便于调试
-                print("[USERR]", msg.message)
+                # 根据官方文档，$USERR 可以安全忽略，这里仍然记录便于调试
+                logging.error("[USERR] %s", msg.message)
 
                 with self._lock:
                     self.latest_userr = msg

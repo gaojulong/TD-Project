@@ -1,6 +1,22 @@
 import time
 from ROVL_serial_thread import ROVLSerialThread
+import logging
+from logging.handlers import RotatingFileHandler
 
+_log_handlers = [
+    logging.StreamHandler(),
+    RotatingFileHandler(
+        "td_project.log",
+        maxBytes=2 * 1024 * 1024,
+        backupCount=5,
+        encoding="utf-8",
+    ),
+]
+logging.basicConfig(
+    level=logging.INFO,
+    format="%(asctime)s - %(levelname)s - %(filename)s:%(lineno)d - %(message)s",
+    handlers=_log_handlers
+)
 
 # =======================
 # 主程序
@@ -30,9 +46,15 @@ if __name__ == "__main__":
 
                 data = usrth.to_dict()
                 sr = data.get("sr")
+                ls = data.get("ls")
                 xyz = usrth.get_position_vector()
 
-                print("[MAIN][USRTH] sr:", sr, "XYZ:", xyz)
+                if ls is not None and ls < 0:
+                    logging.error("[MAIN][USRTH] 设备需要对时")
+                if sr is None:
+                    logging.error("[MAIN][USRTH] 未找到应答器")
+
+                logging.info("[MAIN][USRTH] sr: %s XYZ: %s", sr, xyz)
 
             # =======================
             # 处理 USTLC（目标定位消息）
@@ -42,7 +64,7 @@ if __name__ == "__main__":
                 last_ustlc_raw = ustlc.raw
 
                 # 直接打印解析出来的字段字典
-                print("[MAIN][USTLC]", ustlc.data)
+                logging.info("[MAIN][USTLC] %s", ustlc.data)
 
             # =======================
             # 处理 USERR（错误消息）
@@ -52,10 +74,10 @@ if __name__ == "__main__":
                 last_userr_raw = userr.raw
 
                 # 打印错误文本
-                print("[MAIN][USERR]", userr.message)
+                logging.error("[MAIN][USERR] %s", userr.message)
 
     except KeyboardInterrupt:
-        print("Stopping...")
+        logging.info("Stopping...")
         # 先发 m1 停止工作，再关闭串口线程
         reader.stop_work()
         time.sleep(0.1)  # 给设备一点处理时间（可选）
