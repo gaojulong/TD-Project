@@ -25,6 +25,7 @@ def get_ips_wildcards(ips: List[str]):
 
 
 def find_the_dvl(report_status) -> Optional[str]:
+    return "192.168.2.150"
     # The dvl always reports 192.168.194.95 on mdns, so we need to take drastic measures.
     # Nmap to the rescue!
 
