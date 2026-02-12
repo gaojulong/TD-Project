@@ -26,11 +26,6 @@
 	.leaflet-dragging .leaflet-grab {
    		cursor: grab !important;
 	}
-	.dvl-power-msg {
-		color: #666;
-		font-size: 0.9em;
-		margin-top: 8px;
-	}
 </style>
 
 <div id="app">
@@ -44,15 +39,22 @@
 				<v-row>
 					<v-col>
 						<v-card height="650">
-							<!-- <h2>Settings</h2>
+							<h2>Settings</h2>
 							<v-switch v-model="this.enabled" inset :label="`Enable DVL driver`" @change="setDvlEnabled($event)"></v-switch>
 							<v-switch v-model="this.rangefinder" inset :label="`Send range data through MAVLink`" @change="setDvlAsRangefinder($event)"></v-switch>
 							<v-btn id="btn-load-dvl" type="button" class="btn btn-primary" @click="loadParams('dvl');">Load parameters for DVL</v-btn>
 							<v-btn id="btn-load-dvl-gps" type="button" class="btn btn-primary" @click="loadParams('dvl_gps');">Load parameters for DVL+GPS</v-btn>
-							<h2>DVL 电源</h2> -->
+							<h2>DVL 电源</h2>
+							<p class="dvl-power-status">
+								<strong>当前状态：</strong>
+								<span v-if="dvlPowerAvailable === false">未知（GPIO 不可用）</span>
+								<span v-else-if="dvlPowerOn === true" style="color: #4caf50;">● 打开</span>
+								<span v-else-if="dvlPowerOn === false" style="color: #f44336;">● 关闭</span>
+								<span v-else>读取中…</span>
+							</p>
 							<v-row dense>
-								<v-col><v-btn id="btn-dvl-power-on" type="button" class="btn btn-primary" @click="setDvlPower(true);">打开</v-btn></v-col>
-								<v-col><v-btn id="btn-dvl-power-off" type="button" class="btn btn-primary" @click="setDvlPower(false);">关闭</v-btn></v-col>
+								<v-col><v-btn id="btn-dvl-power-on" type="button" class="btn btn-primary" @click="setDvlPower(true);">打开 DVL 电源</v-btn></v-col>
+								<v-col><v-btn id="btn-dvl-power-off" type="button" class="btn btn-primary" @click="setDvlPower(false);">关闭 DVL 电源</v-btn></v-col>
 							</v-row>
 							<p v-if="dvlPowerMessage" class="dvl-power-msg">{{ dvlPowerMessage }}</p>
 							<h2>Status</h2>
@@ -141,11 +143,13 @@
 				newHostname: null,
 				rovPosition: [],
 				messageOptions: ["POSITION_DELTA", "POSITION_ESTIMATE", "SPEED_ESTIMATE"],
-				dvlPowerMessage: "",
 				orientationOptions: {
 					"Downwards (LED pointing forward)": 1,
 					"Forward (Experimental)": 2,
-				}
+				},
+				dvlPowerOn: null,
+				dvlPowerAvailable: null,
+				dvlPowerMessage: ""
 			}
 		},
 		methods: {
@@ -297,6 +301,18 @@
 				request.send();
 			},
 
+			updateDvlPowerStatus() {
+				axios.get('/dvl_power/status', { timeout: 1000 })
+					.then((response) => {
+						this.dvlPowerAvailable = response.data.available;
+						this.dvlPowerOn = response.data.power_on;
+					})
+					.catch(() => {
+						this.dvlPowerAvailable = false;
+						this.dvlPowerOn = null;
+					});
+			},
+
 			/* DVL 电源：open=true 打开，open=false 关闭 */
 			setDvlPower(open) {
 				this.dvlPowerMessage = open ? "正在打开 DVL 电源…" : "正在关闭 DVL 电源…";
@@ -306,19 +322,21 @@
 						const data = response.data;
 						this.dvlPowerMessage = data.ok ? (open ? "DVL 电源已打开" : "DVL 电源已关闭") : ("操作失败: " + (data.message || "未知错误"));
 						setTimeout(() => { this.dvlPowerMessage = ""; }, 3000);
+						this.updateDvlPowerStatus();
 					})
 					.catch((error) => {
 						this.dvlPowerMessage = "请求失败: " + (error.message || "网络超时");
 						setTimeout(() => { this.dvlPowerMessage = ""; }, 3000);
 					});
 			},
-
 		},
 		mounted() {
 			console.log('mounted!')
 			this.createMap()
 			this.updateDvlStatus()
+			this.updateDvlPowerStatus()
 			setInterval(this.updateDvlStatus, 2000)
+			setInterval(this.updateDvlPowerStatus, 2000)
 			setInterval(this.updateVehiclePosition, 1000)
 		}
 	})

@@ -8,7 +8,7 @@ import json
 from flask import Flask
 
 from dvl import DvlDriver
-from dvl_power import open_dvl_pow, close_dvl_pow
+from dvl_power import open_dvl_pow, close_dvl_pow, get_dvl_power_status
 
 # set the project root directory as the static folder, you can set others.
 app = Flask(__name__, static_url_path="/static", static_folder="static")
@@ -117,6 +117,14 @@ if __name__ == "__main__":
     def dvl_power_close():
         result = close_dvl_pow()
         return json.dumps({"ok": result is not None, "message": result or "发送失败"})
+
+    @app.route("/dvl_power/status")
+    def dvl_power_status():
+        """外部 GET 接口：返回 DVL 电源状态（GPIO17 高=打开，低=关闭）"""
+        status = get_dvl_power_status()
+        if status is None:
+            return json.dumps({"power_on": None, "available": False, "message": "无法读取GPIO（非树莓派或GPIO不可用）"})
+        return json.dumps({"power_on": status, "available": True})
 
     @app.route("/register_service")
     def register_service():

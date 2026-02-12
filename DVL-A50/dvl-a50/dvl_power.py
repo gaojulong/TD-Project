@@ -1,7 +1,19 @@
 import requests
 import logging
 
+# GPIO17 (BCM 17) 用于检测 DVL 电源状态：高电平=打开，低电平=关闭
+DVL_POWER_GPIO = 17
+
 url = "http://127.0.0.1:6040/mavlink"
+
+try:
+    import RPi.GPIO as GPIO
+    _gpio_available = True
+    _gpio_initialized = False
+except (ImportError, RuntimeError):
+    _gpio_available = False
+    _gpio_initialized = False
+    GPIO = None
 
 
 def set_relay(relay_num: int, action: int):
@@ -40,6 +52,41 @@ def set_relay(relay_num: int, action: int):
         return resp.text
     except requests.RequestException as e:
         print(f"发送失败: {e}")
+        return None
+
+
+def _gpio_setup_input():
+    """将 GPIO17 设为输入（仅首次调用时设置）"""
+    global _gpio_initialized
+    if not _gpio_available or GPIO is None:
+        return False
+    if _gpio_initialized:
+        return True
+    try:
+        GPIO.setmode(GPIO.BCM)
+        GPIO.setwarnings(False)
+        GPIO.setup(DVL_POWER_GPIO, GPIO.IN)
+        _gpio_initialized = True
+        return True
+    except Exception:
+        return False
+
+
+def get_dvl_power_status():
+    """
+    读取 GPIO17 引脚电平判断 DVL 电源状态。
+    高电平 = 电源打开，低电平 = 电源关闭。
+    返回: True=打开, False=关闭, None=无法读取（如非树莓派环境）
+    """
+    if not _gpio_available or GPIO is None:
+        return None
+    try:
+        if not _gpio_setup_input():
+            return None
+        level = GPIO.input(DVL_POWER_GPIO)
+        return bool(level)  # 高电平=True(打开), 低电平=False(关闭)
+    except Exception as e:
+        logging.warning("读取 DVL 电源 GPIO 失败: %s", e)
         return None
 
 
