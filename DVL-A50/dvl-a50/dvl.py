@@ -18,7 +18,7 @@ from blueoshelper import request
 from dvlfinder import find_the_dvl
 from mavlink2resthelper import GPS_GLOBAL_ORIGIN_ID, Mavlink2RestHelper
 
-HOSTNAME = "waterlinked-dvl.local"
+HOSTNAME = "127.0.0.1"
 DVL_DOWN = 1
 DVL_FORWARD = 2
 LATLON_TO_CM = 1.1131884502145034e5
@@ -144,12 +144,13 @@ class DvlDriver(threading.Thread):
         """
         self.wait_for_cable_guy()
         ip = self.hostname
+        print(ip)
         self.report_status(f"Trying to talk to dvl at http://{ip}/api/v1/about")
         while "DVL not found":
-            if request(f"http://{ip}/api/v1/about"):
-                self.report_status(f"DVL found at {ip}, using it.")
-                return
-            self.report_status(f"Could not talk to dvl at {ip}, looking for it in the local network...")
+            # if request(f"http://{ip}:2770/api/v1/about"):
+            #     self.report_status(f"DVL found at {ip}, using it.")
+            #     return
+            # self.report_status(f"Could not talk to dvl at {ip}, looking for it in the local network...")
             try:
                 found_dvl = find_the_dvl(report_status=self.report_status)
                 if found_dvl is not None:
@@ -444,6 +445,7 @@ class DvlDriver(threading.Thread):
             if not self.enabled:
                 time.sleep(1)
                 buf = ""  # Reset buf when disabled
+                print("not self.enabled")
                 continue
 
             r, _, _ = select([self.socket], [], [], 0)
