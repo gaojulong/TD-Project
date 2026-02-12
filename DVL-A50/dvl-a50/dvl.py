@@ -95,7 +95,7 @@ class DvlDriver(threading.Thread):
                         setattr(self, setting_name, data[setting_name])
                     else:
                         default = getattr(self, setting_name)
-                        logger.warning(f"key not found: {setting_name} - keeping {default=} instead:")
+                        logger.warning(f"key not found: {setting_name} - keeping default={default} instead:")
                 logger.debug("Loaded settings: ", data)
         except FileNotFoundError:
             logger.warning("Settings file not found, using default.")
