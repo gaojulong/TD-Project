@@ -1,4 +1,7 @@
 import requests
+import logging
+
+url = "http://127.0.0.1:6040/mavlink"
 
 
 def set_relay(relay_num: int, action: int):
@@ -7,8 +10,6 @@ def set_relay(relay_num: int, action: int):
     relay_num: 继电器编号，对应 param1
     action: 1 开，2 关，对应 param2
     """
-    url = "http://172.24.5.202:6040/mavlink"
-    # url = "http://192.168.2.2:6040/mavlink"
     payload = {
         "header": {
             "system_id": 255,
@@ -42,17 +43,19 @@ def set_relay(relay_num: int, action: int):
         return None
 
 
-def open_pow():
+def open_dvl_pow():
     result = set_relay(relay_num=0, action=1)  # 打开继电器1
+    logging.info("打开DVL供电")
     return result
 
 
-def close_pow():
+def close_dvl_pow():
     result = set_relay(relay_num=0, action=0)  # 关闭继电器1
+    logging.info("关闭DVL供电")
     return result
 
 
 # 示例用法
 if __name__ == "__main__":
-    res = open_pow()  # 打开继电器1
+    res = open_dvl_pow()  # 打开继电器1
     print(res)
