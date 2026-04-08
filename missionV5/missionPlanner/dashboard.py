@@ -6,6 +6,18 @@ import math
 import tkinter as tk
 from tkinter import ttk
 from tkinter import messagebox
+import configparser
+import os
+
+# --- 加载配置文件 ---
+config = configparser.ConfigParser()
+config_path = os.path.join(os.path.dirname(__file__), '..', 'config.ini')
+config.read(config_path, encoding='utf-8')
+
+# --- 网络配置 (从配置文件读取) ---
+ROV_IP = config.get('NETWORK', 'ROV_IP', fallback='192.168.2.2')
+ENGINE_CMD_PORT = config.getint('NETWORK', 'ENGINE_CMD_PORT', fallback=10000)
+DASHBOARD_LISTEN_PORT = config.getint('NETWORK', 'WINDOWS_PORT', fallback=8888)
 
 # ================= 全局统一字体库 (已缩减字号以节省空间) =================
 F_NORM = ("Microsoft YaHei", 9)                 # 常规正文
@@ -229,12 +241,7 @@ class GCSDashboard:
     def send_engine_cmd(self, cmd_dict):
         try:
             sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
-            
-            # 👇 QA 紧急修复：将 127.0.0.1 替换为 ROV 伴板计算机的真实局域网 IP！
-            # 假设你的 ROV IP 是 192.168.2.2，请根据实际情况修改
-            ROV_IP = "192.168.2.2" 
-            
-            sock.sendto(json.dumps(cmd_dict).encode('utf-8'), (ROV_IP, 10000))
+            sock.sendto(json.dumps(cmd_dict).encode('utf-8'), (ROV_IP, ENGINE_CMD_PORT))
             sock.close()
             print(f"📡 已向 ROV ({ROV_IP}) 发送指令: {cmd_dict['cmd']}")
         except Exception as e:
@@ -267,7 +274,7 @@ class GCSDashboard:
 
     def udp_receiver(self):
         udp_socket = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
-        udp_socket.bind(("0.0.0.0", 8888))
+        udp_socket.bind(("0.0.0.0", DASHBOARD_LISTEN_PORT))
         while True:
             try:
                 data, addr = udp_socket.recvfrom(4096)

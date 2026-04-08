@@ -17,23 +17,29 @@ import json
 import math
 import serial
 import threading
+import configparser
 from collections import deque
 from pymavlink import mavutil
 from ROVL_serial_thread import ROVLSerialThread
 
-# --- 硬件配置 ---
-MAV_CONN_STR = 'udpout:127.0.0.1:14552'
-DVL_IP = "192.168.2.150"
-DVL_PORT = 16171
-RTK_PORT = "/dev/ttyUSB1" 
-RTK_BAUD = 115200
-USBL_PORT = "/dev/ttyUSB0"   
-USBL_BAUD = 115200
+# --- 加载配置文件 ---
+config = configparser.ConfigParser()
+config_path = os.path.join(os.path.dirname(__file__), '..', 'config.ini')
+config.read(config_path, encoding='utf-8')
 
-WINDOWS_IP = "192.168.2.1"
-WINDOWS_PORT = 8888
-LOCAL_PUB_PORT = 9998  
-LOCAL_SUB_PORT = 9999  
+# --- 硬件配置 (从配置文件读取) ---
+MAV_CONN_STR = config.get('HARDWARE', 'MAV_CONN_STR', fallback='udpout:127.0.0.1:14552')
+DVL_IP = config.get('HARDWARE', 'DVL_IP', fallback='192.168.2.150')
+DVL_PORT = config.getint('HARDWARE', 'DVL_PORT', fallback=16171)
+RTK_PORT = config.get('HARDWARE', 'RTK_PORT', fallback='/dev/ttyUSB1')
+RTK_BAUD = config.getint('HARDWARE', 'RTK_BAUD', fallback=115200)
+USBL_PORT = config.get('HARDWARE', 'USBL_PORT', fallback='/dev/ttyUSB0')
+USBL_BAUD = config.getint('HARDWARE', 'USBL_BAUD', fallback=115200)
+
+WINDOWS_IP = config.get('NETWORK', 'WINDOWS_IP', fallback='192.168.2.1')
+WINDOWS_PORT = config.getint('NETWORK', 'WINDOWS_PORT', fallback=8888)
+LOCAL_PUB_PORT = config.getint('NETWORK', 'LOCAL_PUB_PORT', fallback=9998)
+LOCAL_SUB_PORT = config.getint('NETWORK', 'LOCAL_SUB_PORT', fallback=9999)  
 
 # --- 内部状态黑板 ---
 data_lock = threading.Lock()

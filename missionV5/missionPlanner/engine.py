@@ -14,8 +14,20 @@ import sys
 import socket
 import json
 import threading
+import configparser
+import os
 from collections import deque
 from rov_api import ROVApi  
+
+# --- 加载配置文件 ---
+config = configparser.ConfigParser()
+config_path = os.path.join(os.path.dirname(__file__), '..', 'config.ini')
+config.read(config_path, encoding='utf-8')
+
+# --- 任务配置 (从配置文件读取) ---
+ORIGIN_LAT = config.getfloat('MISSION', 'ORIGIN_LAT', fallback=31.600000)
+ORIGIN_LON = config.getfloat('MISSION', 'ORIGIN_LON', fallback=117.300000)
+ENGINE_CMD_PORT = config.getint('NETWORK', 'ENGINE_CMD_PORT', fallback=10000)  
 
 # ==========================================
 # 🌟 V3.0 核心：定义机器人的六大生命周期
@@ -29,13 +41,14 @@ class EngineState:
     ABORTED = "ABORTED"         # 紧急终止，电机锁死
 
 class ROVNavEngine:
-    def __init__(self, cmd_port=10000):
+    def __init__(self, cmd_port=None):
         self.api = ROVApi()
         
         # --- V3.0 状态机核心变量 ---
         self.state = EngineState.STANDBY
         self.cmd_queue = deque()  # 无锁线程安全队列，存放上位机指令
-        self.cmd_port = cmd_port
+        # 如果未指定端口，则使用配置文件中的值
+        self.cmd_port = cmd_port if cmd_port is not None else ENGINE_CMD_PORT
         
         # --- 任务配置参数 (以前由 run_wizard 输入，现在由 UDP 接收) ---
         self.task_mode = 1        
@@ -57,8 +70,9 @@ class ROVNavEngine:
         self.home_raw_y = 0.0
 
         # 👇 补上这两个虚拟的地球物理原点（用于局部 NED 坐标系的展开计算）
-        self.origin_lat = 31.600000
-        self.origin_lon = 117.300000
+        # 从配置文件读取，允许动态修改
+        self.origin_lat = ORIGIN_LAT
+        self.origin_lon = ORIGIN_LON
 
         # PID 控制器的历史变量 (提升为类成员，防止跨帧丢失)
         self.integral_fwd = 0.0

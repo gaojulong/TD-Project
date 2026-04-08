@@ -1,12 +1,24 @@
 import socket
 import json
 import threading
+import configparser
+import os
+
+# --- 加载配置文件 ---
+config = configparser.ConfigParser()
+config_path = os.path.join(os.path.dirname(__file__), '..', 'config.ini')
+config.read(config_path, encoding='utf-8')
+
+# --- 网络配置 (从配置文件读取) ---
+LOCAL_PUB_PORT = config.getint('NETWORK', 'LOCAL_PUB_PORT', fallback=9998)
+LOCAL_SUB_PORT = config.getint('NETWORK', 'LOCAL_SUB_PORT', fallback=9999)
 
 class ROVApi:
-    def __init__(self, recv_port=9998, send_ip="127.0.0.1", send_port=9999):
-        self.recv_port = recv_port
+    def __init__(self, recv_port=None, send_ip="127.0.0.1", send_port=None):
+        # 如果未指定端口，则使用配置文件中的值
+        self.recv_port = recv_port if recv_port is not None else LOCAL_PUB_PORT
         self.send_ip = send_ip
-        self.send_port = send_port
+        self.send_port = send_port if send_port is not None else LOCAL_SUB_PORT
         
         # --- 核心状态黑板 ---
         self.main_running = False
