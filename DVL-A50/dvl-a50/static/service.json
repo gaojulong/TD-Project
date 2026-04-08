@@ -1,9 +1,0 @@
-{
-    "name":"Water Linked DVL",
-    "description":"Driver for Water Linked's DVL",
-    "icon":"mdi-dots-vertical",
-    "company":"Blue Robotics",
-    "version":"1.0.5",
-    "webpage":"https://github.com/bluerobotics/BlueOS-Water-Linked-DVL",
-    "api":""
- }
