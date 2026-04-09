@@ -65,6 +65,7 @@ Temporary Items
 logs/
 log/
 test/
+missionV5/logs/
 
 # Local configuration files
 config.local.yaml

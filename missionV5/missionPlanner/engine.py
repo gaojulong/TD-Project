@@ -16,8 +16,16 @@ import json
 import threading
 import configparser
 import os
+import logging
 from collections import deque
+
+# 添加父目录到 Python 路径，以便导入 logger_config
+sys.path.insert(0, os.path.join(os.path.dirname(__file__), '..'))
 from rov_api import ROVApi  
+from logger_config import setup_logger
+
+# --- 初始化日志系统 ---
+logger = setup_logger(name="NavEngine", log_level=logging.INFO)  
 
 # --- 加载配置文件 ---
 config = configparser.ConfigParser()
@@ -117,7 +125,7 @@ class ROVNavEngine:
         # 🚀 启动专门接收上位机指令的监听线程
         # 🚀 启动专门接收上位机指令的监听线程
         threading.Thread(target=self.udp_command_listener, daemon=True).start()
-        print(f"👂 业务引擎 V3.0 已启动！监听上位机指令于 UDP 端口: {self.cmd_port}")
+        logger.info("👂 业务引擎 V3.0 已启动！监听上位机指令于 UDP 端口: %d", self.cmd_port)
 
     # ==========================================
     # 🌟 V3.0 新增：非阻塞 UDP 指令接收器
@@ -126,14 +134,17 @@ class ROVNavEngine:
         """专门接收从 dashboard.py 或 QGC 发来的控制 JSON"""
         sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
         sock.bind(("0.0.0.0", self.cmd_port))
+        logger.info("UDP 指令监听器已绑定到端口 %d", self.cmd_port)
         while True:
             try:
                 data, addr = sock.recvfrom(2048)
                 cmd_dict = json.loads(data.decode('utf-8'))
-                print(f"\n📩 收到上位机指令: {cmd_dict['cmd']}")
+                logger.info("\n📩 收到上位机指令: %s (来自 %s)", cmd_dict['cmd'], addr)
                 self.cmd_queue.append(cmd_dict)
+            except json.JSONDecodeError as e:
+                logger.warning("JSON 解析失败: %s", str(e))
             except Exception as e:
-                pass
+                logger.error("UDP 指令接收异常: %s", str(e), exc_info=True)
 
     def get_true_state(self):
         with self.api.data_lock:
@@ -172,7 +183,7 @@ class ROVNavEngine:
 
         if new_yaw_offset is not None:
             self.mission_yaw_offset = new_yaw_offset
-            print(f"\n🔄 [零速修正 ZUPT] 航向基准已重新校准！彻底切断陀螺仪历史漂移。")
+            logger.info("\n🔄 [零速修正 ZUPT] 航向基准已重新校准！彻底切断陀螺仪历史漂移。")
 
 
     def gps_to_local_ned(self, lat, lon):
@@ -193,87 +204,114 @@ class ROVNavEngine:
         """V3.0 状态机主循环 (Tick 频率: 20Hz)"""
         last_tick_time = time.time()
         
-        while True:
-            current_time = time.time()
-            dt = current_time - last_tick_time
-            if dt < 0.05:  # 限制最高 20Hz
-                time.sleep(0.01)
-                continue
-            last_tick_time = current_time
+        try:
+            while True:
+                try:
+                    current_time = time.time()
+                    dt = current_time - last_tick_time
+                    if dt < 0.05:  # 限制最高 20Hz
+                        time.sleep(0.01)
+                        continue
+                    last_tick_time = current_time
 
-            # 1. 优先处理高优先级指令 (如紧急停止)
-            self.process_commands()
-            
-            # 👇 QA 补丁：每秒 20 次，向全网广播自己当前的生命周期状态！
-            self.api.broadcast_engine_state(self.state)
-            
-            # 2. 状态机路由分发
-            if self.state == EngineState.STANDBY:
-                self.tick_standby()
-            elif self.state == EngineState.READY:
-                self.tick_ready()
-            elif self.state == EngineState.TAKEOFF:
-                self.tick_takeoff()
-            elif self.state == EngineState.NAVIGATING:
-                self.tick_navigating(dt)
-            elif self.state == EngineState.EVALUATING:
-                self.tick_evaluating()
-            elif self.state == EngineState.ABORTED:
-                self.tick_aborted()
+                    # 1. 优先处理高优先级指令 (如紧急停止)
+                    self.process_commands()
+                    
+                    # 👇 QA 补丁：每秒 20 次，向全网广播自己当前的生命周期状态！
+                    self.api.broadcast_engine_state(self.state)
+                    
+                    # 2. 状态机路由分发
+                    if self.state == EngineState.STANDBY:
+                        self.tick_standby()
+                    elif self.state == EngineState.READY:
+                        self.tick_ready()
+                    elif self.state == EngineState.TAKEOFF:
+                        self.tick_takeoff()
+                    elif self.state == EngineState.NAVIGATING:
+                        self.tick_navigating(dt)
+                    elif self.state == EngineState.EVALUATING:
+                        self.tick_evaluating()
+                    elif self.state == EngineState.ABORTED:
+                        self.tick_aborted()
+                        
+                except KeyboardInterrupt:
+                    logger.info("\n🛑 收到中断信号，正在安全关闭...")
+                    self.api.send_rc(0, 0, 0)
+                    break
+                except Exception as e:
+                    logger.error("状态机循环异常: %s", str(e), exc_info=True)
+                    # 发生异常时进入安全状态
+                    self.state = EngineState.ABORTED
+                    self.api.send_rc(0, 0, 0)
+                    time.sleep(1)  # 防止异常循环过快
+        finally:
+            logger.info("👋 NavEngine 已退出")
 
     def process_commands(self):
         """消化队列中的 UI 指令"""
         while self.cmd_queue:
-            cmd_dict = self.cmd_queue.popleft()
-            cmd = cmd_dict.get("cmd")
+            try:
+                cmd_dict = self.cmd_queue.popleft()
+                cmd = cmd_dict.get("cmd")
 
-            # 🚨 全局抢占式指令：紧急终止
-            if cmd == "abort":
-                print("🚨 收到全局终止指令！立即切断动力！")
-                self.api.send_rc(0, 0, 0, z=500)
-                self.api.send_command({"action": "disarm"})
-                self.state = EngineState.ABORTED
-                continue
+                if cmd is None:
+                    logger.warning("收到空指令，跳过")
+                    continue
 
-            # 状态相关指令分发
-            # 👇 QA 修复：允许从“正常待命”和“紧急终止”两种状态下，通过下发新任务来满血复活！
-            if self.state in [EngineState.STANDBY, EngineState.ABORTED] and cmd == "upload_mission":
-                if self.state == EngineState.ABORTED:
-                    print("\n🔄 系统从紧急锁死状态中复位，准备接收新任务...")
-                self.handle_upload_mission(cmd_dict)
-            
-            elif self.state == EngineState.READY and cmd == "start":
-                # 1. 绝对坐标模式拦截：必须等待 RTK Fixed
-                if self.coord_sys == 2:
-                    with self.api.data_lock:
-                        r_stat = self.api.rtk_state.get("status", "")
-                    if r_stat not in ["固定(Fix)", "浮点(DGPS)", "浮点(Float)"]:
-                        print(f"\n🚨 拒绝起飞：绝对坐标模式必须等待 RTK 信号！当前状态: {r_stat}")
-                        print("👉 请在仪表盘观察 RTK 信号，变绿后再点击起飞！")
-                        continue 
-                
-                # 2. 👇 QA 新增修复：双天线模式拦截：必须等待底层滤波收敛对齐！
-                if self.heading_mode == 1:
-                    with self.api.data_lock:
-                        is_aligned = self.api.align_state.get("is_aligned", False)
-                        r_head = self.api.rtk_state.get("heading", 0.0)
-                    if not is_aligned or r_head <= 0:
-                        print(f"\n🚨 拒绝起飞：双天线系统正在执行圆周均值滤波对齐中...")
-                        print("👉 必须等待系统完全收敛 (is_aligned=True) 才能起飞，请 2 秒后再试！")
-                        continue 
-                
-                # 3. 👇 QA 新增修复：兼容手动航向注入 (Heading=2)
-                if self.heading_mode == 2:
-                    real_yaw = cmd_dict.get("real_yaw", 0.0) # 需要上位机发 JSON 时带上 "real_yaw": xxx
-                    with self.api.data_lock:
-                        raw_yaw = self.api.fc_state.get("raw_yaw", 0.0)
-                    self.manual_yaw_offset_rad = math.radians(real_yaw) - raw_yaw
+                # 🚨 全局抢占式指令：紧急终止
+                if cmd == "abort":
+                    logger.critical("🚨 收到全局终止指令！立即切断动力！")
+                    self.api.send_rc(0, 0, 0, z=500)
+                    self.api.send_command({"action": "disarm"})
+                    self.state = EngineState.ABORTED
+                    continue
 
-                print("🚀 各项安全锁均已通过！收到起飞指令，进入 TAKEOFF 序列！")
-                self.state = EngineState.TAKEOFF
+                # 状态相关指令分发
+                # 👇 QA 修复：允许从“正常待命”和“紧急终止”两种状态下，通过下发新任务来满血复活！
+                if self.state in [EngineState.STANDBY, EngineState.ABORTED] and cmd == "upload_mission":
+                    if self.state == EngineState.ABORTED:
+                        logger.info("\n🔄 系统从紧急锁死状态中复位，准备接收新任务...")
+                    self.handle_upload_mission(cmd_dict)
                 
-            elif self.state == EngineState.EVALUATING:
-                self.handle_evaluating_commands(cmd)
+                elif self.state == EngineState.READY and cmd == "start":
+                    # 1. 绝对坐标模式拦截：必须等待 RTK Fixed
+                    if self.coord_sys == 2:
+                        with self.api.data_lock:
+                            r_stat = self.api.rtk_state.get("status", "")
+                        if r_stat not in ["固定(Fix)", "浮点(DGPS)", "浮点(Float)"]:
+                            logger.warning("\n🚨 拒绝起飞：绝对坐标模式必须等待 RTK 信号！当前状态: %s", r_stat)
+                            logger.warning("👉 请在仪表盘观察 RTK 信号，变绿后再点击起飞！")
+                            continue 
+                    
+                    # 2. 👇 QA 新增修复：双天线模式拦截：必须等待底层滤波收敛对齐！
+                    if self.heading_mode == 1:
+                        with self.api.data_lock:
+                            is_aligned = self.api.align_state.get("is_aligned", False)
+                            r_head = self.api.rtk_state.get("heading", 0.0)
+                        if not is_aligned or r_head <= 0:
+                            logger.warning("\n🚨 拒绝起飞：双天线系统正在执行圆周均值滤波对齐中...")
+                            logger.warning("👉 必须等待系统完全收敛 (is_aligned=True) 才能起飞，请 2 秒后再试！")
+                            continue 
+                    
+                    # 3. 👇 QA 新增修复：兼容手动航向注入 (Heading=2)
+                    if self.heading_mode == 2:
+                        real_yaw = cmd_dict.get("real_yaw", 0.0) # 需要上位机发 JSON 时带上 "real_yaw": xxx
+                        with self.api.data_lock:
+                            raw_yaw = self.api.fc_state.get("raw_yaw", 0.0)
+                        self.manual_yaw_offset_rad = math.radians(real_yaw) - raw_yaw
+
+                    print("🚀 各项安全锁均已通过！收到起飞指令，进入 TAKEOFF 序列！")
+                    logger.info("🚀 起飞序列启动 - 任务模式: %d, 坐标系统: %d, 航向模式: %d", 
+                               self.task_mode, self.coord_sys, self.heading_mode)
+                    self.state = EngineState.TAKEOFF
+                    
+                elif self.state == EngineState.EVALUATING:
+                    self.handle_evaluating_commands(cmd)
+                else:
+                    logger.debug("指令 '%s' 在当前状态 '%s' 下被忽略", cmd, self.state)
+                    
+            except Exception as e:
+                logger.error("处理指令时发生异常: %s", str(e), exc_info=True)
 
     def handle_upload_mission(self, cmd_dict):
         """解析上位机下发的任务配置 (代替 run_wizard)"""
@@ -288,16 +326,16 @@ class ROVNavEngine:
         
         # 👇 QA 新增防呆拦截：声学搜寻模式物理信标唯一，严禁多点任务！
         if self.task_mode == 2 and len(self.target_pts) > 1:
-            print(f"\n🚨 拦截：[声学搜寻模式] 仅支持单目标点搜索！")
-            print(f"👉 系统强制覆盖：已自动丢弃后续 {len(self.target_pts)-1} 个冗余航点！")
+            logger.warning("\n🚨 拦截：[声学搜寻模式] 仅支持单目标点搜索！")
+            logger.warning("👉 系统强制覆盖：已自动丢弃后续 %d 个冗余航点！", len(self.target_pts)-1)
             self.target_pts = [self.target_pts[0]]  # 强行截断，只保留第一个目标点
             
         # 防呆拦截
         if self.coord_sys == 2 and self.heading_mode == 3:
-            print("🚨 拦截：绝对坐标配合盲飞！强制转为双天线模式！")
+            logger.warning("🚨 拦截：绝对坐标配合盲飞！强制转为双天线模式！")
             self.heading_mode = 1
             
-        print(f"✅ 任务下发成功！共 {len(self.target_pts)} 个航点。等待起飞指令...")
+        logger.info("✅ 任务下发成功！共 %d 个航点。等待起飞指令...", len(self.target_pts))
         self.state = EngineState.READY
 
     # ==========================================
@@ -307,7 +345,7 @@ class ROVNavEngine:
         """🌟 QA 修复：专门负责从队列中取出航点，并计算真实的局部控制坐标"""
         if self.current_pt_index < len(self.target_pts):
             pt = self.target_pts[self.current_pt_index]
-            print(f"\n📍 正在装载第 {self.current_pt_index + 1} 个航点: {pt}")
+            logger.info("\n📍 正在装载第 %d 个航点: %s", self.current_pt_index + 1, pt)
             
             if self.coord_sys == 1:  # 相对坐标模式
                 fwd, right = pt[0], pt[1]
@@ -344,7 +382,7 @@ class ROVNavEngine:
             self.last_dvl_move_time = time.time()
 
             # 🚨 QA 核心修复 1：解除 POSHOLD 死锁，强行切回 DEPTH_HOLD！
-            print("\n🌊 正在切回 DEPTH_HOLD (定深) 模式准备航行...")
+            logger.info("\n🌊 正在切回 DEPTH_HOLD (定深) 模式准备航行...")
             self.api.send_command({"action": "set_mode", "mode_id": 2})
             time.sleep(0.5) # 给飞控 0.5 秒的模式切换响应时间
 
@@ -356,7 +394,7 @@ class ROVNavEngine:
 
             self.state = EngineState.NAVIGATING
         else:
-            print("\n🎉 全部航段执行完毕！ROV 进入待命模式。")
+            logger.info("\n🎉 全部航段执行完毕！ROV 进入待命模式。")
             self.api.send_rc(0, 0, 0)
             self.state = EngineState.STANDBY
 
@@ -377,7 +415,7 @@ class ROVNavEngine:
 
     def tick_takeoff(self):
         """起飞序列：执行强制解锁、获取起飞基准坐标、装载首个航点"""
-        print("\n🚀 执行自动解锁与强制下潜序列...")
+        logger.info("\n🚀 执行自动解锁与强制下潜序列...")
         
         # 1. 绕过安全检查，强制切手动模式 -> 解锁
         if not self.api.fc_state["is_armed"]:
@@ -389,8 +427,8 @@ class ROVNavEngine:
             # 👇 QA 强烈要求补上的防线：确认飞控是否真的解锁成功！撕开假高潮！
             with self.api.data_lock:
                 if not self.api.fc_state["is_armed"]:
-                    print("\n🚨 致命错误：飞控拒绝解锁！电机已被底层物理死锁！")
-                    print("👉 请检查：1. 是否拔了手柄但没关飞控安全检查？ 2. QGC 报了什么 PreArm 错误？")
+                    logger.critical("\n🚨 致命错误：飞控拒绝解锁！电机已被底层物理死锁！")
+                    logger.critical("👉 请检查：1. 是否拔了手柄但没关飞控安全检查？ 2. QGC 报了什么 PreArm 错误？")
                     self.state = EngineState.ABORTED
                     return
             # 👆 ======================================================== 👆
@@ -444,6 +482,8 @@ class ROVNavEngine:
             
         print(f"🎯 已锁定全局推算基准 -> X: {self.mission_base_x:.2f}, Y: {self.mission_base_y:.2f}")
         print(f"🌍 已锁定 RTK 绝对基准 -> 原点: {self.origin_lat:.6f}, {self.origin_lon:.6f} | 真实航向: {r_head:.1f}°")
+        logger.info("🎯 起飞基准锁定 - X: %.2f, Y: %.2f, RTK原点: %.6f, %.6f", 
+                   self.mission_base_x, self.mission_base_y, self.origin_lat, self.origin_lon)
 
         # 6. 初始化狂飙阶段的 PID 记忆变量，防止携带上一次任务的积分“残影”
         self.integral_fwd = 0.0
@@ -453,7 +493,7 @@ class ROVNavEngine:
         self.last_dvl_move_time = time.time()
         
         # 7. 装载第一个航点，并在函数内部自动将状态机切入 NAVIGATING 狂飙模式
-        print("\n------------------ PID 狂飙航行阶段 ------------------")
+        logger.info("\n------------------ PID 狂飙航行阶段 ------------------")
         self.load_next_waypoint()
 
     def tick_navigating(self, dt):
@@ -477,7 +517,7 @@ class ROVNavEngine:
         if is_dvl_valid:
             self.last_dvl_move_time = current_time
         elif current_time - self.last_dvl_move_time > 3.0:
-            print("\n🚨 致命告警：DVL 彻底丢失导致位置解算停滞！")
+            logger.error("\n🚨 致命告警：DVL 彻底丢失导致位置解算停滞！")
             self.api.send_rc(0, 0, 0)
             self.api.send_command({"action": "set_mode", "mode_id": 16})
             self.state = EngineState.EVALUATING
@@ -491,7 +531,7 @@ class ROVNavEngine:
                 self.last_vision_seen_time = current_time # 持续喂狗
                 # 👇 QA 修复：把 "HOMING" 加入列表，只要眼睛看到目标，立刻切入 16 开启狙击定点！
                 if self.t2_phase in ["HOMING", "COASTING", "SWEEPING", "WAITING"]:
-                    print("\n🎯 目标捕获！切入 POSHOLD 定点狙击模式！")
+                    logger.info("\n🎯 目标捕获！切入 POSHOLD 定点狙击模式！")
                     self.api.send_command({"action": "set_mode", "mode_id": 16}) # 👈 改为 16
                     time.sleep(0.5)
                 self.t2_phase = "TRACKING"
@@ -500,7 +540,7 @@ class ROVNavEngine:
                 if self.t2_phase == "TRACKING":
                     # 💡 痛点 1 解决：刚丢失，进入 COASTING (防抖/幽灵滑行)
                     self.t2_phase = "COASTING"
-                    print("\n👻 目标闪烁丢失，启动 2.5 秒看门狗防抖...")
+                    logger.warning("\n👻 目标闪烁丢失，启动 2.5 秒看门狗防抖...")
 
                 elif self.t2_phase == "COASTING":
                     # 如果 2.5 秒内都没找回来，判定为彻底丢失，生成扫海规划
@@ -520,10 +560,10 @@ class ROVNavEngine:
                         # 判断丢失后，ROV 靠惯性往前冲了多远？
                         drift_from_last_seen = math.hypot(curr_true_x - self.last_vision_x, curr_true_y - self.last_vision_y)
                         if drift_from_last_seen > 1.0:
-                            print(f"\n⚠️ 惯性位移达 {drift_from_last_seen:.2f}m！怀疑冲过目标，追加大范围环视序列！")
+                            logger.warning("\n⚠️ 惯性位移达 %.2fm！怀疑冲过目标，追加大范围环视序列！", drift_from_last_seen)
                             self.sweep_sequence.extend([dir_sign*120.0, -dir_sign*120.0, 180.0])
 
-                        print(f"\n⚠️ 目标彻底丢失！抛锚点(X:{curr_true_x:.2f})，启动步进式扇形扫海...")
+                        logger.warning("\n⚠️ 目标彻底丢失！抛锚点(X:%.2f)，启动步进式扇形扫海...", curr_true_x)
 
         # ========================================================
         # 🌟 核心状态机 MUX (多路复用)

@@ -8,6 +8,15 @@ from tkinter import ttk
 from tkinter import messagebox
 import configparser
 import os
+import sys
+import logging
+
+# 添加父目录到 Python 路径，以便导入 logger_config
+sys.path.insert(0, os.path.join(os.path.dirname(__file__), '..'))
+from logger_config import setup_logger
+
+# --- 初始化日志系统 ---
+logger = setup_logger(name="Dashboard", log_level=logging.INFO)
 
 # --- 加载配置文件 ---
 config = configparser.ConfigParser()
@@ -195,15 +204,21 @@ class GCSDashboard:
     # ==========================================
     def add_waypoint(self):
         raw_str = self.ent_wp.get().replace('，', ',').strip()
-        if not raw_str: return
+        if not raw_str: 
+            return
         try:
-            val1, val2 = map(float, raw_str.split(','))
+            parts = raw_str.split(',')
+            if len(parts) != 2:
+                raise ValueError(f"需要 2 个值，但收到 {len(parts)} 个")
+            val1, val2 = map(float, parts)
             self.waypoints.append([val1, val2])
             idx = len(self.waypoints)
             self.listbox_wp.insert(tk.END, f"[{idx}] 坐标: {val1}, {val2}")
             self.ent_wp.delete(0, tk.END)
-        except ValueError:
-            messagebox.showerror("格式错误", "航点格式必须为数字，例如: 10,0 或 31.6,117.3")
+            logger.info("添加航点 [%d]: (%.6f, %.6f)", idx, val1, val2)
+        except ValueError as e:
+            messagebox.showerror("格式错误", f"航点格式必须为数字，例如: 10,0 或 31.6,117.3\n错误: {str(e)}")
+            logger.warning("航点录入格式错误: %s", raw_str)
 
     def clear_waypoints(self):
         self.waypoints.clear()
@@ -212,19 +227,27 @@ class GCSDashboard:
     def upload_mission(self):
         if not self.waypoints:
             messagebox.showwarning("空任务", "请至少录入一个航点！")
+            logger.warning("尝试下发空任务")
             return
 
-        task_mode = int(self.cb_task.get()[0])
-        coord_sys = int(self.cb_coord.get()[0])
-        heading_mode = int(self.cb_heading.get()[0])
+        try:
+            task_mode = int(self.cb_task.get()[0])
+            coord_sys = int(self.cb_coord.get()[0])
+            heading_mode = int(self.cb_heading.get()[0])
+        except (ValueError, IndexError) as e:
+            messagebox.showerror("配置错误", f"任务配置解析失败: {str(e)}")
+            logger.error("任务配置解析失败: %s", str(e))
+            return
         
         try:
             real_yaw = float(self.ent_real_yaw.get() or 0.0)
-        except:
+        except ValueError:
             real_yaw = 0.0
+            logger.warning("手工航向角格式错误，使用默认值 0.0")
             
         if coord_sys == 2 and heading_mode == 3:
             messagebox.showerror("冲突拦截", "绝对经纬度模式(Coord=2)\n绝对禁止使用盲飞模式(Heading=3)！\n请修改基准后重试。")
+            logger.warning("任务配置冲突: Coord=%d, Heading=%d", coord_sys, heading_mode)
             return
 
         payload = {
@@ -237,15 +260,23 @@ class GCSDashboard:
         }
         self.send_engine_cmd(payload)
         messagebox.showinfo("下发成功", f"任务配置已下发至引擎！\n共 {len(self.waypoints)} 个航点。\n请观察下方引擎状态，准备点击 START。")
+        logger.info("任务下发成功 - 模式: %d, 坐标: %d, 航向: %d, 航点数: %d", 
+                   task_mode, coord_sys, heading_mode, len(self.waypoints))
 
     def send_engine_cmd(self, cmd_dict):
         try:
             sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
-            sock.sendto(json.dumps(cmd_dict).encode('utf-8'), (ROV_IP, ENGINE_CMD_PORT))
+            sock.settimeout(2.0)  # 设置超时
+            json_data = json.dumps(cmd_dict).encode('utf-8')
+            sock.sendto(json_data, (ROV_IP, ENGINE_CMD_PORT))
             sock.close()
-            print(f"📡 已向 ROV ({ROV_IP}) 发送指令: {cmd_dict['cmd']}")
+            logger.info("📡 已向 ROV (%s) 发送指令: %s", ROV_IP, cmd_dict['cmd'])
+        except socket.timeout:
+            logger.error("❌ 指令发送超时，请检查网络连接")
+        except socket.gaierror as e:
+            logger.error("❌ 无法解析主机地址 %s: %s", ROV_IP, str(e))
         except Exception as e:
-            print(f"❌ 指令发送失败: {e}")
+            logger.error("❌ 指令发送失败: %s", str(e), exc_info=True)
 
     # ==========================================
     # 数据接收与刷新逻辑
@@ -274,14 +305,28 @@ class GCSDashboard:
 
     def udp_receiver(self):
         udp_socket = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
-        udp_socket.bind(("0.0.0.0", DASHBOARD_LISTEN_PORT))
+        udp_socket.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        try:
+            udp_socket.bind(("0.0.0.0", DASHBOARD_LISTEN_PORT))
+            logger.info("Dashboard UDP 接收器已启动，监听端口 %d", DASHBOARD_LISTEN_PORT)
+        except OSError as e:
+            logger.critical("无法绑定到端口 %d: %s", DASHBOARD_LISTEN_PORT, str(e))
+            raise
+        
         while True:
             try:
                 data, addr = udp_socket.recvfrom(4096)
                 self.telemetry_data = json.loads(data.decode('utf-8'))
                 self.last_packet_time = time.time()  
-            except Exception:
-                pass
+            except json.JSONDecodeError as e:
+                logger.warning("遥测数据 JSON 解析失败 (来自 %s): %s", addr, str(e))
+            except UnicodeDecodeError as e:
+                logger.warning("遥测数据编码错误 (来自 %s): %s", addr, str(e))
+            except OSError as e:
+                logger.error("UDP 接收网络错误: %s", str(e))
+                time.sleep(0.5)  # 网络错误后稍作等待
+            except Exception as e:
+                logger.error("UDP 接收异常: %s", str(e), exc_info=True)
 
     def update_ui(self):
         is_link_active = (time.time() - self.last_packet_time) < 1.5

@@ -11,6 +11,7 @@
 import os
 os.environ['MAVLINK20'] = '1'
 
+import sys
 import time
 import socket
 import json
@@ -18,9 +19,17 @@ import math
 import serial
 import threading
 import configparser
+import logging
 from collections import deque
 from pymavlink import mavutil
+
+# 添加父目录到 Python 路径，以便导入 logger_config
+sys.path.insert(0, os.path.join(os.path.dirname(__file__), '..'))
 from ROVL_serial_thread import ROVLSerialThread
+from logger_config import setup_logger
+
+# --- 初始化日志系统 ---
+logger = setup_logger(name="SensorHub", log_level=logging.INFO)
 
 # --- 加载配置文件 ---
 config = configparser.ConfigParser()
@@ -78,14 +87,14 @@ def fc_io_thread():
             last_dbg_print_time = curr_time
             if curr_time - last_qgc_override_time > 1.0: 
                 # 超过 1 秒没收到包，判定为没收到/断开
-                print("📡 [C# 监听雷达] ❌ 没收到消息 (连接断开/未发送)")
+                logger.debug("📡 [C# 监听雷达] ❌ 没收到消息 (连接断开/未发送)")
             else:
                 # 1 秒内收到了包，持续打印它是 True 还是 False
                 is_act = fc_state.get("qgc_override", False)
                 if is_act:
-                    print(f"📡 [C# 监听雷达] 🎮 收到持续心跳 -> active: True (上位机接管中)")
+                    logger.debug("📡 [C# 监听雷达] 🎮 收到持续心跳 -> active: True (上位机接管中)")
                 else:
-                    print(f"📡 [C# 监听雷达] ✅ 收到持续心跳 -> active: False (自动驾驶中)")
+                    logger.debug("📡 [C# 监听雷达] ✅ 收到持续心跳 -> active: False (自动驾驶中)")
         # 👆 ======================================================== 👆
         
         if curr_time - last_hb_time > 0.5:
@@ -97,13 +106,13 @@ def fc_io_thread():
             if fc_state.get("qgc_override", False):
                 if curr_time - last_qgc_override_time > 0.5:
                     fc_state["qgc_override"] = False
-                    print("\n🔄 [安全恢复] 上位机接管心跳超时，自动驾驶解除静音！")
+                    logger.warning("\n🔄 [安全恢复] 上位机接管心跳超时，自动驾驶解除静音！")
                     
             # 2. 检查业务引擎是否超时挂起
             if main_running and (curr_time - last_rc_time > 1.5):
                 rc_cmd["fwd"] = rc_cmd["lat"] = rc_cmd["yaw"] = 0
                 main_running = False
-                print("\n⚠️ [Sensor Hub] 业务引擎 RC 指令超时，自动挂起！")
+                logger.warning("\n⚠️ [Sensor Hub] 业务引擎 RC 指令超时，自动挂起！")
 
             # 🌟 3. 铁血保活防线：满足你的绝对需求！
             # 只要上位机没有要求接管，我们必须永远向飞控发送 manual_control！
@@ -120,7 +129,7 @@ def fc_io_thread():
                 if curr_time - last_vision_time > 0.5:
                     vision_state["active"] = False
                     vision_state["status_msg"] = "AI进程失联"
-                    print("\n🚨 [安全恢复] 视觉 AI 进程超时未响应，强制切断视觉锁定！")
+                    logger.error("\n🚨 [安全恢复] 视觉 AI 进程超时未响应，强制切断视觉锁定！")
 
         while True:
             msg = master.recv_match(blocking=False)
@@ -149,12 +158,14 @@ def fc_io_thread():
 # ==========================================
 def dvl_thread():
     last_roll, last_pitch, last_yaw = 0.0, 0.0, 0.0
+    logger.info("DVL 线程启动，尝试连接 %s:%d", DVL_IP, DVL_PORT)
     while True:
         try:
             sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
             sock.settimeout(2.0)
             sock.connect((DVL_IP, DVL_PORT))
             with data_lock: dvl_state["active"] = True
+            logger.info("✅ DVL 连接成功")
             buffer = ""
             while True:
                 recv_data = sock.recv(1024).decode('utf-8')
@@ -203,9 +214,21 @@ def dvl_thread():
                                 else:
                                 # 👇 新增：失锁时必须将高度数据失效，防止上位机显示僵尸数据！
                                     dvl_state["altitude"] = 0.0
-                    except: pass
-        except Exception:
+                    except json.JSONDecodeError as e:
+                        logger.debug("DVL JSON 解析失败: %s", str(e))
+                    except Exception as e:
+                        logger.error("DVL 数据处理异常: %s", str(e), exc_info=True)
+        except socket.timeout:
             with data_lock: dvl_state["active"] = False
+            logger.warning("DVL 连接超时，1秒后重试...")
+            time.sleep(1)
+        except ConnectionRefusedError:
+            with data_lock: dvl_state["active"] = False
+            logger.error("DVL 连接被拒绝，请检查设备是否在线")
+            time.sleep(2)
+        except Exception as e:
+            with data_lock: dvl_state["active"] = False
+            logger.error("DVL 线程异常: %s", str(e), exc_info=True)
             time.sleep(1)
 
 def parse_nmea_coord(raw_val, direction):
@@ -221,6 +244,7 @@ def parse_nmea_coord(raw_val, direction):
 # 线程 3: RTK 绝对定位与双天线解析
 # ==========================================
 def rtk_thread():
+    logger.info("RTK 线程启动，尝试打开串口 %s (波特率: %d)", RTK_PORT, RTK_BAUD)
     while True:
         try:
             ser = serial.Serial(RTK_PORT, RTK_BAUD, timeout=1)
@@ -228,6 +252,7 @@ def rtk_thread():
                 rtk_state["active"] = True
                 if rtk_state["status"] in ["未接入", "未知"]:
                     rtk_state["status"] = "串口通, 寻星中..." 
+            logger.info("✅ RTK 串口打开成功") 
             # 👇 QA 终极修复：补齐 10Hz GGA 坐标输出，并写入 SAVECONFIG 永久固化！
             # 假设你的两根天线相距 50cm，允许 2cm 误差
             # 请根据你的实际物理测量值修改下面的 50 和 2 ！！！
@@ -247,7 +272,7 @@ def rtk_thread():
                 line = ser.readline().decode('ascii', errors='ignore').strip()
                 # 👇 QA 透视眼补丁：只要串口吐了数据，就原封不动地打印出来！
                 if line:
-                    print(f"🛰️ [RTK 原始数据] {line}")
+                    logger.debug("🛰️ [RTK 原始数据] %s", line)
                 # 👆 ======================================================== 👆
                 if line.startswith('$GPGGA') or line.startswith('$GNGGA') or line.startswith('$BDGGA'):
                     parts = line.split(',')
@@ -272,10 +297,17 @@ def rtk_thread():
                         with data_lock:
                             if parts[2]: rtk_state["heading"] = float(parts[2])
                             if parts[3]: rtk_state["pitch"] = float(parts[3])
-        except Exception:
+        except serial.SerialException as e:
             with data_lock: 
                 rtk_state["active"] = False
                 rtk_state["status"] = "串口断开/异常"
+            logger.error("RTK 串口异常: %s，2秒后重试...", str(e))
+            time.sleep(2)
+        except Exception as e:
+            with data_lock: 
+                rtk_state["active"] = False
+                rtk_state["status"] = "未知错误"
+            logger.error("RTK 线程异常: %s", str(e), exc_info=True)
             time.sleep(2)
 
 # ==========================================
@@ -333,7 +365,7 @@ def usbl_thread():
                 reader = ROVLSerialThread(baudrate=USBL_BAUD, port_hint=USBL_PORT)
                 reader.start()
                 with data_lock: usbl_state["status_msg"] = "串口就绪,等待回波" 
-                print(f"📡 USBL 引擎已挂载至 {USBL_PORT}")
+                logger.info("📡 USBL 引擎已挂载至 %s", USBL_PORT)
 
             usrth = reader.get_latest_usrth()
             userr = reader.get_latest_userr()
@@ -388,6 +420,7 @@ def usbl_thread():
             with data_lock:
                 usbl_state["active"] = False
                 usbl_state["status_msg"] = "端口异常断开"
+            logger.error("USBL 线程异常: %s", str(e), exc_info=True)
             if reader:
                 reader.stop()
                 reader = None
@@ -400,27 +433,36 @@ def usbl_thread():
 # 线程 6/7: 本地与网络遥测中心 (透视查错版)
 # ==========================================
 def pub_telemetry_thread():
-    sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
-    print(f"📡 遥测广播已启动 -> 目标 IP: {WINDOWS_IP}:{WINDOWS_PORT}")
+    try:
+        sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        sock.setsockopt(socket.SOL_SOCKET, socket.SO_BROADCAST, 1)  # 允许广播
+        logger.info("📡 遥测广播已启动 -> 目标 IP: %s:%d", WINDOWS_IP, WINDOWS_PORT)
+    except OSError as e:
+        logger.critical("无法创建遥测 Socket: %s", str(e))
+        raise
+    
     while True:
         try:
             with data_lock:
                 payload = {
                     "main_running": main_running,
-                    "nav": mission_state,
-                    "fc": fc_state,
-                    "dvl": dvl_state,
-                    "rtk": rtk_state,
-                    "align": align_state, 
-                    "usbl": usbl_state,   
-                    "vision": vision_state 
+                    "nav": mission_state.copy(),  # 使用副本避免锁竞争
+                    "fc": fc_state.copy(),
+                    "dvl": dvl_state.copy(),
+                    "rtk": rtk_state.copy(),
+                    "align": align_state.copy(), 
+                    "usbl": usbl_state.copy(),   
+                    "vision": vision_state.copy() 
                 }
             json_str = json.dumps(payload).encode('utf-8')
             sock.sendto(json_str, (WINDOWS_IP, WINDOWS_PORT)) 
             sock.sendto(json_str, ("127.0.0.1", LOCAL_PUB_PORT)) 
+        except TypeError as e:
+            logger.error("遥测数据序列化失败: %s", str(e), exc_info=True)
+        except OSError as e:
+            logger.error("遥测发送网络错误: %s", str(e))
         except Exception as e:
-            # 🚨 如果打包或者发送有任何问题，这里会疯狂报错！
-            print(f"⚠️ 致命: 遥测发送异常 -> {e}")
+            logger.error("⚠️ 致命: 遥测发送异常 -> %s", str(e), exc_info=True)
         time.sleep(0.1)
 
 # ==========================================
@@ -430,7 +472,13 @@ def sub_command_thread():
     global main_running, last_rc_time
     global last_qgc_override_time 
     sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
-    sock.bind(("0.0.0.0", LOCAL_SUB_PORT))
+    sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)  # 允许端口复用
+    try:
+        sock.bind(("0.0.0.0", LOCAL_SUB_PORT))
+        logger.info("指令接收器已绑定到端口 %d", LOCAL_SUB_PORT)
+    except OSError as e:
+        logger.critical("无法绑定到端口 %d: %s，程序退出", LOCAL_SUB_PORT, str(e))
+        raise
     
     while True:
         try:
@@ -448,14 +496,26 @@ def sub_command_thread():
                     last_rc_time = time.time()
             elif action == "update_mission":
                 with data_lock: mission_state.update(cmd.get("nav_data", {}))
-            elif action == "set_mode": 
-                master.mav.set_mode_send(master.target_system, mavutil.mavlink.MAV_MODE_FLAG_CUSTOM_MODE_ENABLED, cmd["mode_id"])
-            elif action == "arm": 
-                master.arducopter_arm()
-            elif action == "disarm": 
-                master.arducopter_disarm()
-            elif action == "set_origin": 
-                master.mav.set_gps_global_origin_send(master.target_system, int(cmd["lat"] * 1e7), int(cmd["lon"] * 1e7), 0)
+            elif action == "set_mode":
+                try:
+                    master.mav.set_mode_send(master.target_system, mavutil.mavlink.MAV_MODE_FLAG_CUSTOM_MODE_ENABLED, cmd["mode_id"])
+                except (KeyError, AttributeError) as e:
+                    logger.warning("设置模式失败: %s", str(e))
+            elif action == "arm":
+                try:
+                    master.arducopter_arm()
+                except AttributeError as e:
+                    logger.warning("解锁命令失败: %s", str(e))
+            elif action == "disarm":
+                try:
+                    master.arducopter_disarm()
+                except AttributeError as e:
+                    logger.warning("上锁命令失败: %s", str(e))
+            elif action == "set_origin":
+                try:
+                    master.mav.set_gps_global_origin_send(master.target_system, int(cmd["lat"] * 1e7), int(cmd["lon"] * 1e7), 0)
+                except (KeyError, ValueError) as e:
+                    logger.warning("设置原点失败: %s", str(e))
             elif action == "clear_ekf":
                 with data_lock: fc_state["ekf_failed"] = False
             # 👇 新增：拦截并更新视觉状态
@@ -468,20 +528,50 @@ def sub_command_thread():
                 with data_lock:
                     is_active = cmd.get("active", False)
                     fc_state["qgc_override"] = is_active
-                    last_qgc_override_time = time.time()  
-        except Exception: pass
+                    last_qgc_override_time = time.time()
+            else:
+                logger.debug("未知指令动作: %s (来自 %s)", action, addr)
+        except json.JSONDecodeError as e:
+            logger.warning("JSON 解析失败 (来自 %s): %s", addr, str(e))
+        except KeyError as e:
+            logger.warning("指令缺少必要字段: %s (来自 %s)", str(e), addr)
+        except Exception as e:
+            logger.error("指令处理异常 (来自 %s): %s", addr, str(e), exc_info=True)
 
 if __name__ == "__main__":
-    print("🚀 守护基座 (Sensor Hub V2.8) 启动！全环境态势感知已就绪...")
+    logger.info("🚀 守护基座 (Sensor Hub V2.8) 启动！全环境态势感知已就绪...")
+    logger.info("配置信息 - MAV: %s, DVL: %s:%d, RTK: %s, USBL: %s", 
+                MAV_CONN_STR, DVL_IP, DVL_PORT, RTK_PORT, USBL_PORT)
     
-    # 🌟 必须启动所有 7 个感知与通讯线程！
-    threading.Thread(target=fc_io_thread, daemon=True).start()
-    threading.Thread(target=dvl_thread, daemon=True).start()
-    threading.Thread(target=rtk_thread, daemon=True).start()
-    threading.Thread(target=dynamic_alignment_thread, daemon=True).start()
-    threading.Thread(target=usbl_thread, daemon=True).start()
-    threading.Thread(target=pub_telemetry_thread, daemon=True).start()
-    threading.Thread(target=sub_command_thread, daemon=True).start()
-    
-    while True: 
-        time.sleep(10)
+    threads = []
+    try:
+        # 🌟 必须启动所有 7 个感知与通讯线程！
+        thread_targets = [
+            (fc_io_thread, "飞控IO"),
+            (dvl_thread, "DVL"),
+            (rtk_thread, "RTK"),
+            (dynamic_alignment_thread, "航向对齐"),
+            (usbl_thread, "USBL"),
+            (pub_telemetry_thread, "遥测广播"),
+            (sub_command_thread, "指令接收")
+        ]
+        
+        for target, name in thread_targets:
+            t = threading.Thread(target=target, daemon=True, name=name)
+            t.start()
+            threads.append(t)
+            logger.info("✅ 线程 [%s] 已启动", name)
+        
+        logger.info("🎉 所有线程启动成功，系统运行中...")
+        
+        # 主线程保持运行
+        while True: 
+            time.sleep(10)
+            
+    except KeyboardInterrupt:
+        logger.info("\n🛑 收到中断信号，正在关闭...")
+    except Exception as e:
+        logger.critical("系统致命错误: %s", str(e), exc_info=True)
+        raise
+    finally:
+        logger.info("👋 Sensor Hub 已退出")
